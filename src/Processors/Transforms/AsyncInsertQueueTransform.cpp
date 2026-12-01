@@ -184,7 +184,16 @@ Chunk AsyncInsertSelectSource::generate()
         CompletedPipelineExecutor executor(pipeline);
         executor.setCancelCallback(
             [this] { return isCancelled(); }, static_cast<size_t>(flush_wait_cancellation_check_interval.count()));
-        executor.execute();
+        try
+        {
+            executor.execute();
+        }
+        catch (...)
+        {
+            /// `executeQuery` sees only the outer pipeline, so the failed inner processors are logged here.
+            logProcessorProfile(context, pipeline.getProcessors(), getCurrentExceptionCode(), getCurrentExceptionMessage(false));
+            throw;
+        }
     }
     logProcessorProfile(context, pipeline.getProcessors());
     pipeline.reset();
