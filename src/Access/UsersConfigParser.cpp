@@ -134,6 +134,17 @@ namespace
         }
     }
 
+    /// The `users.xml` elements that select an authentication method.
+    const std::unordered_set<std::string_view> & authTypeKeys()
+    {
+        static const std::unordered_set<std::string_view> keys = {
+            "no_password", "password", "password_sha256_hex", "password_scram_sha256_hex",
+            "password_double_sha1_hex", "password_bcrypt_hash", "ldap", "kerberos", "ssl_certificates",
+            "ssh_keys", "http_authentication"
+        };
+        return keys;
+    }
+
     /// Throws if any user-level/flat authentication fields (password, ldap, etc.) coexist
     /// with <auth_methods> at the given config path.
     void validateNoFlatAuthFields(
@@ -141,16 +152,11 @@ namespace
         const String & config_path,
         const String & user_name)
     {
-        static const std::unordered_set<std::string_view> auth_type_keys = {
-            "no_password", "password", "password_sha256_hex", "password_scram_sha256_hex",
-            "password_double_sha1_hex", "password_bcrypt_hash", "ldap", "kerberos", "ssl_certificates",
-            "ssh_keys", "http_authentication"
-        };
         Poco::Util::AbstractConfiguration::Keys user_keys;
         config.keys(config_path, user_keys);
         for (const auto & key : user_keys)
         {
-            if (auth_type_keys.contains(key))
+            if (authTypeKeys().contains(key))
                 throw Exception(ErrorCodes::BAD_ARGUMENTS,
                     "Cannot specify both 'auth_methods' and '{}' for user {}. "
                     "Use either 'auth_methods' or individual fields, not both.", key, user_name);
@@ -162,14 +168,37 @@ namespace
         const String & password,
         const std::optional<OneTimePasswordSecret> & otp_secret,
         bool validate,
-        bool is_hash)
+        bool is_hash,
+        const String & salt = {})
     {
         AuthenticationData auth_data(type);
         if (is_hash)
             auth_data.setPasswordHashHex(password, otp_secret, validate);
         else
             auth_data.setPassword(password, otp_secret, validate);
+        if (!salt.empty())
+            auth_data.setSalt(salt);
         return auth_data;
+    }
+
+    /// Only `password_sha256_hex` and `password_scram_sha256_hex` are salted. A `salt` attribute on any other
+    /// authentication element would be silently ignored, which would leave the password weaker than it looks.
+    void validateNoSaltAttribute(
+        const Poco::Util::AbstractConfiguration & config,
+        const String & auth_method_path,
+        const String & user_name)
+    {
+        Poco::Util::AbstractConfiguration::Keys keys;
+        config.keys(auth_method_path, keys);
+        for (const auto & key : keys)
+        {
+            if (key == "password_sha256_hex" || key == "password_scram_sha256_hex" || !authTypeKeys().contains(key))
+                continue;
+            if (config.has(auth_method_path + "." + key + "[@salt]"))
+                throw Exception(ErrorCodes::BAD_ARGUMENTS,
+                    "'{}' does not accept a 'salt' attribute, specified for user {}. Only 'password_sha256_hex' "
+                    "and 'password_scram_sha256_hex' are salted.", key, user_name);
+        }
     }
 
     AuthenticationData parseUserAuthMethod(
@@ -227,6 +256,8 @@ namespace
                 "'ldap', 'kerberos', 'ssl_certificates', 'ssh_keys', 'http_authentication') must be specified for user {} in path {}.",
                 user_name, auth_method_path);
 
+        validateNoSaltAttribute(config, auth_method_path, user_name);
+
         AuthenticationData auth_data;
 
         if (has_no_password && otp_secret)
@@ -245,12 +276,18 @@ namespace
         else if (has_password_sha256_hex)
         {
             const auto password = config.getString(password_sha256_hex_config);
-            auth_data = createPasswordAuthData(AuthenticationType::SHA256_PASSWORD, password, otp_secret, validate, true);
+            /// Same meaning as `SALT` in `CREATE USER ... IDENTIFIED WITH sha256_hash`: the hash is `SHA256(password || salt)`,
+            /// with the salt appended as the literal string written here.
+            const auto salt = config.getString(password_sha256_hex_config + "[@salt]", "");
+            auth_data = createPasswordAuthData(AuthenticationType::SHA256_PASSWORD, password, otp_secret, validate, true, salt);
         }
         else if (has_scram_password_sha256_hex)
         {
             const auto password = config.getString(scram_password_config);
-            auth_data = createPasswordAuthData(AuthenticationType::SCRAM_SHA256_PASSWORD, password, otp_secret, validate, true);
+            /// Same meaning as `SALT` in `CREATE USER ... IDENTIFIED WITH scram_sha256_hash`: the salt is base64-encoded and
+            /// the hash is `PBKDF2-HMAC-SHA256` over the decoded salt with 4096 iterations.
+            const auto salt = config.getString(scram_password_config + "[@salt]", "");
+            auth_data = createPasswordAuthData(AuthenticationType::SCRAM_SHA256_PASSWORD, password, otp_secret, validate, true, salt);
         }
         else if (has_password_double_sha1_hex)
         {
