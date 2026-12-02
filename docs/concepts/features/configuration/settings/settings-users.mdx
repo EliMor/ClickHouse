@@ -102,6 +102,36 @@ Password can be specified in plaintext or as a SHA256, SCRAM-SHA-256, double SHA
 
     The first line of the result is the password. The second line is the corresponding SHA256 hash.
 
+    The hash can be salted with a `salt` attribute, which has the same meaning as `SALT` in `CREATE USER ... IDENTIFIED WITH sha256_hash`: the stored value is then `SHA256(password || salt)`, where the salt is appended to the password as the literal string written in the attribute, not as its hex-decoded bytes.
+
+    ```xml
+    <password_sha256_hex salt="7f3a9c1e5b2d4f60">8dd49691b2dcf7ed95884dd54892b07de9eb1d95d68bf539456eb80c8d0782f7</password_sha256_hex>
+    ```
+
+    Example of how to generate a password, a salt and the salted hash from shell:
+
+    ```bash
+    PASSWORD=$(base64 < /dev/urandom | head -c8); echo "$PASSWORD"; SALT=$(base64 < /dev/urandom | head -c16); echo "$SALT"; echo -n "$PASSWORD$SALT" | sha256sum | tr -d '-'
+    ```
+
+    The first line of the result is the password, the second line is the salt and the third line is the corresponding salted SHA256 hash.
+
+<a id="password_scram_sha256_hex"></a>
+
+- To assign a password using its SCRAM-SHA-256 hash, place it in a `password_scram_sha256_hex` element. It accepts the same optional `salt` attribute as `password_sha256_hex`, with the same meaning as `SALT` in `CREATE USER ... IDENTIFIED WITH scram_sha256_hash`: the salt is base64-encoded in the attribute, and the stored value is `PBKDF2-HMAC-SHA256` of the password over the decoded salt with 4096 iterations.
+
+    ```xml
+    <password_scram_sha256_hex salt="c2FsdHNhbHRzYWx0c2FsdA==">73d89cb7f48170a2b0f043106498926963b181137368f6a95cb3e3caa9eafbfe</password_scram_sha256_hex>
+    ```
+
+    Example of how to generate a password, a salt and the hash from shell:
+
+    ```bash
+    PASSWORD=$(base64 < /dev/urandom | head -c8); echo "$PASSWORD"; python3 -c 'import base64, hashlib, os, sys; salt = os.urandom(16); print(base64.b64encode(salt).decode()); print(hashlib.pbkdf2_hmac("sha256", sys.argv[1].encode(), salt, 4096).hex())' "$PASSWORD"
+    ```
+
+    The first line of the result is the password, the second line is the salt and the third line is the corresponding SCRAM-SHA-256 hash.
+
 <a id="password_double_sha1_hex"></a>
 
 - For compatibility with MySQL clients, password can be specified in double SHA1 hash. Place it in `password_double_sha1_hex` element.
@@ -129,6 +159,10 @@ Password can be specified in plaintext or as a SHA256, SCRAM-SHA-256, double SHA
     ```
 
     The first line of the result is the password. The second line is the corresponding bcrypt hash.
+
+:::note
+`password_sha256_hex` and `password_scram_sha256_hex` are the only elements that accept a `salt` attribute, both as a flat element and inside `auth_methods`. A `salt` attribute on any other authentication element is rejected at startup, so that a misplaced salt never silently leaves the password unsalted.
+:::
 
 ### TOTP Authentication Configuration {#totp-authentication-configuration}
 

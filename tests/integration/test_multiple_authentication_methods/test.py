@@ -112,3 +112,20 @@ EOF""",
     error = node.query_and_get_error("SELECT currentUser()", user="unpadded_bcrypt", password="bcrypt_pass")
     assert "AUTHENTICATION_FAILED" in error
     node.query("DROP USER unpadded_bcrypt")
+
+
+def test_salted_hash_passwords(started_cluster):
+    """A `salt` attribute on `password_sha256_hex` and `password_scram_sha256_hex` is applied when authenticating"""
+    for user in ["salted_sha256", "salted_scram"]:
+        result = node.query("SELECT currentUser()", user=user, password="qwerty")
+        assert result.strip() == user
+
+        error = node.query_and_get_error("SELECT currentUser()", user=user, password="wrong_pass")
+        assert "AUTHENTICATION_FAILED" in error
+
+
+def test_salt_is_not_ignored(started_cluster):
+    """These users store an unsalted hash of `qwerty` next to a salt, so they match only if the salt is dropped"""
+    for user in ["unsalted_sha256_with_salt", "unsalted_scram_with_salt"]:
+        error = node.query_and_get_error("SELECT currentUser()", user=user, password="qwerty")
+        assert "AUTHENTICATION_FAILED" in error
